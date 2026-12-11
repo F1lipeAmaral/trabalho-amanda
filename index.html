@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Abismo Sonar — Exploração Submarina por Voz</title>
+
+  <!-- TensorFlow.js e Speech Commands (modelo pré-treinado directional4w) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/speech-commands@0.5.4/dist/speech-commands.min.js"></script>
+
+  <style>
+    :root {
+      --abyss: #020c14;
+      --deep-teal: #052233;
+      --sonar: #00f5d4;
+      --sonar-dim: rgba(0, 245, 212, 0.22);
+      --amber: #ffb703;
+      --coral: #ff4d6d;
+      --text: #e0fbfc;
+      --muted: #6c91a3;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at 50% 45%, #06283d 0%, var(--abyss) 78%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 16px;
+      overflow-x: hidden;
+    }
+
+    /* Barra Superior Flutuante (Telemetria Minimalista) */
+    .telemetry-top {
+      width: 100%;
+      max-width: 680px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 22px;
+      border-radius: 999px;
+      background: rgba(2, 18, 28, 0.65);
+      border: 1px solid var(--sonar-dim);
+      backdrop-filter: blur(10px);
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand h1 {
+      font-size: 1rem;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--sonar);
+    }
+
+    .metrics {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-family: monospace;
+      font-size: 0.85rem;
+    }
+
+    .metric {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+    }
+
+    .metric span {
+      font-size: 0.64rem;
+      color: var(--muted);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+
+    .metric strong {
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+
+    .metric strong.highlight {
+      color: var(--amber);
+    }
+
+    .hull-bars {
+      display: flex;
+      gap: 4px;
+      margin-top: 3px;
+    }
+
+    .hull-seg {
+      width: 16px;
+      height: 7px;
+      border-radius: 2px;
+      background: var(--sonar);
+      box-shadow: 0 0 8px var(--sonar);
+      transition: all 0.25s ease;
+    }
+
+    .hull-seg.lost {
+      background: rgba(255, 77, 109, 0.2);
+      box-shadow: none;
+    }
+
+    /* Centro: Escotilha Circular com Bússola de Voz ao Redor */
+    .sonar-rig {
+      position: relative;
+      width: min(86vw, 490px);
+      height: min(86vw, 490px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 18px 0;
+    }
+
+    /* Marcadores Cardeais de Voz ao redor do círculo */
+    .compass-tag {
+      position: absolute;
+      font-family: monospace;
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(2, 18, 28, 0.85);
+      border: 1px solid rgba(108, 145, 163, 0.25);
+      transition: all 0.18s ease;
+      z-index: 5;
+      user-select: none;
+    }
+
+    .compass-tag.active {
+      color: var(--abyss);
+      background: var(--sonar);
+      border-color: var(--sonar);
+      box-shadow: 0 0 18px var(--sonar);
+      transform: scale(1.1);
+    }
+
+    .tag-up    { top: -8px; left: 50%; transform: translateX(-50%); }
+    .tag-down  { bottom: -8px; left: 50%; transform: translateX(-50%); }
+    .tag-left  { left: -14px; top: 50%; transform: translateY(-50%); }
+    .tag-right { right: -14px; top: 50%; transform: translateY(-50%); }
+
+    .tag-up.active    { transform: translateX(-50%) scale(1.1); }
+    .tag-down.active  { transform: translateX(-50%) scale(1.1); }
+    .tag-left.active  { transform: translateY(-50%) scale(1.1); }
+    .tag-right.active { transform: translateY(-50%) scale(1.1); }
+
+    /* Moldura Metálica Circular da Escotilha */
+    .porthole {
+      position: relative;
+      width: 92%;
+      height: 92%;
+      border-radius: 50%;
+      overflow: hidden;
+      background: #010a10;
+      border: 6px solid #0c2d42;
+      box-shadow:
+        0 0 0 2px var(--sonar-dim),
+        0 0 60px rgba(0, 245, 212, 0.12),
+        inset 0 0 40px rgba(0, 0, 0, 0.85);
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Overlays Circulares dentro da Escotilha */
+    .porthole-overlay {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle, rgba(2, 18, 28, 0.86) 0%, rgba(1, 8, 14, 0.96) 100%);
+      backdrop-filter: blur(5px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 36px;
+      gap: 14px;
+      transition: opacity 0.25s ease;
+    }
+
+    .porthole-overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .porthole-overlay h2 {
+      font-size: 1.55rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--sonar);
+    }
+
+    .porthole-overlay p {
+      font-size: 0.86rem;
+      color: #a9ccd9;
+      max-width: 280px;
+      line-height: 1.5;
+    }
+
+    .sonar-btn {
+      border: none;
+      border-radius: 999px;
+      padding: 13px 26px;
+      font-size: 0.88rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+      background: var(--sonar);
+      color: #02141e;
+      box-shadow: 0 0 24px rgba(0, 245, 212, 0.35);
+      transition: transform 0.14s ease, filter 0.2s ease;
+    }
+
+    .sonar-btn:hover:not(:disabled) {
+      filter: brightness(1.1);
+    }
+
+    .sonar-btn:active {
+      transform: scale(0.96);
+    }
+
+    .sonar-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    /* Barra Inferior Flutuante (Status do Microfone + Confiança) */
+    .telemetry-bottom {
+      width: 100%;
+      max-width: 560px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .voice-pill {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 20px;
+      border-radius: 999px;
+      background: rgba(2, 18, 28, 0.72);
+      border: 1px solid var(--sonar-dim);
+      backdrop-filter: blur(10px);
+    }
+
+    .mic-state {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .pulse-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+
+    .pulse-dot.active {
+      background: var(--sonar);
+      box-shadow: 0 0 12px var(--sonar);
+      animation: ping 1.4s infinite;
+    }
+
+    .pulse-dot.loading {
+      background: var(--amber);
+      animation: ping 0.7s infinite;
+    }
+
+    .pulse-dot.error {
+      background: var(--coral);
+    }
+
+    @keyframes ping {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.8); }
+    }
+
+    .cmd-readout {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-family: monospace;
+    }
+
+    .cmd-word {
+      font-size: 0.95rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: var(--sonar);
+    }
+
+    .conf-meter {
+      width: 84px;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .conf-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--sonar);
+      transition: width 0.15s ease;
+    }
+
+    .conf-pct {
+      font-size: 0.8rem;
+      color: var(--amber);
+      min-width: 34px;
+      text-align: right;
+    }
+
+    .error-toast {
+      display: none;
+      width: 100%;
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: rgba(255, 77, 109, 0.16);
+      border: 1px solid rgba(255, 77, 109, 0.5);
+      color: #ffb3c1;
+      font-size: 0.8rem;
+      text-align: center;
+      line-height: 1.4;
+    }
+
+    .error-toast.visible {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Telemetria Superior Flutuante -->
+  <header class="telemetry-top">
+    <div class="brand">
+      <h1>🌊 Abismo Sonar</h1>
+    </div>
+    <div class="metrics">
+      <div class="metric">
+        <span>Profundidade</span>
+        <strong id="depthEl">100m</strong>
+      </div>
+      <div class="metric">
+        <span>Pérolas</span>
+        <strong class="highlight" id="scoreEl">0</strong>
+      </div>
+      <div class="metric">
+        <span>Casco</span>
+        <div class="hull-bars" id="hullBars">
+          <div class="hull-seg"></div>
+          <div class="hull-seg"></div>
+          <div class="hull-seg"></div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Escotilha Circular Central com Bússola de Voz -->
+  <main class="sonar-rig">
+    <div class="compass-tag tag-up" id="tag-up">UP</div>
+    <div class="compass-tag tag-down" id="tag-down">DOWN</div>
+    <div class="compass-tag tag-left" id="tag-left">LEFT</div>
+    <div class="compass-tag tag-right" id="tag-right">RIGHT</div>
+
+    <div class="porthole">
+      <canvas id="sonarCanvas" width="460" height="460"></canvas>
+
+      <!-- Tela Inicial -->
+      <div class="porthole-overlay" id="startOverlay">
+        <h2>Mergulho por Voz</h2>
+        <p>
+          Guie o submarino falando <strong>up</strong>, <strong>down</strong>, <strong>left</strong> ou <strong>right</strong>.
+          Colete pérolas douradas e evite as águas-vivas elétricas.
+        </p>
+        <button class="sonar-btn" id="startMicBtn">🎙️ Iniciar e Ativar Microfone</button>
+      </div>
+
+      <!-- Tela de Game Over -->
+      <div class="porthole-overlay hidden" id="gameOverOverlay">
+        <h2 style="color: var(--coral);">Casco Rompido</h2>
+        <p id="finalStatsText">Você coletou 0 pérolas a 100m de profundidade.</p>
+        <button class="sonar-btn" id="restartBtn">🔄 Novo Mergulho</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- Telemetria Inferior Flutuante (Voz + Erro) -->
+  <footer class="telemetry-bottom">
+    <div class="error-toast" id="errorToast"></div>
+
+    <div class="voice-pill">
+      <div class="mic-state">
+        <span class="pulse-dot" id="micDot"></span>
+        <span id="micStatusText">Microfone desligado</span>
+      </div>
+      <div class="cmd-readout">
+        <span class="cmd-word" id="lastCmdEl">—</span>
+        <div class="conf-meter">
+          <div class="conf-fill" id="confFill"></div>
+        </div>
+        <span class="conf-pct" id="confPct">0%</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    /* =========================================================================
+       1. CONFIGURAÇÕES DO RECONHECIMENTO DE VOZ (DIRECTIONAL4W)
+       ========================================================================= */
+    const VOICE_CONFIG = {
+      probabilityThreshold: 0.75, // Confiança mínima de 75%
+      overlapFactor: 0.50,        // Sobreposição de janelas de áudio
+      cooldownMs: 420             // Tempo de recarga contra comandos duplicados
+    };
+
+    /* =========================================================================
+       2. REFERÊNCIAS DO DOM E CONSTANTES DO RADAR CIRCULAR
+       ========================================================================= */
+    const canvas = document.getElementById("sonarCanvas");
+    const ctx = canvas.getContext("2d");
+    const CENTER = canvas.width / 2;
+    const PLAY_RADIUS = CENTER - 24;
+
+    const depthEl = document.getElementById("depthEl");
+    const scoreEl = document.getElementById("scoreEl");
+    const hullBars = document.querySelectorAll("#hullBars .hull-seg");
+
+    const startOverlay = document.getElementById("startOverlay");
+    const gameOverOverlay = document.getElementById("gameOverOverlay");
+    const finalStatsText = document.getElementById("finalStatsText");
+    const startMicBtn = document.getElementById("startMicBtn");
+    const restartBtn = document.getElementById("restartBtn");
+
+    const micDot = document.getElementById("micDot");
+    const micStatusText = document.getElementById("micStatusText");
+    const lastCmdEl = document.getElementById("lastCmdEl");
+    const confFill = document.getElementById("confFill");
+    const confPct = document.getElementById("confPct");
+    const errorToast = document.getElementById("errorToast");
+
+    const compassTags = {
+      up: document.getElementById("tag-up"),
+      down: document.getElementById("tag-down"),
+      left: document.getElementById("tag-left"),
+      right: document.getElementById("tag-right")
+    };
+
+    /* =========================================================================
+       3. ESTADO DO SUBMARINO E DO OCEANO
+       ========================================================================= */
+    let recognizer = null;
+    let isListening = false;
+    let lastCmdTime = 0;
+
+    let isRunning = false;
+    let animId = null;
+    let lastTime = 0;
+    let radarAngle = 0;
+
+    let score = 0;
+    let depth = 100;
+    let hull = 3;
+
+    // Submarino com movimento suave (glide aquático)
+    const sub = {
+      x: CENTER,
+      y: CENTER,
+      vx: 0,
+      vy: 0,
+      targetVx: 0,
+      targetVy: 0,
+      angle: 0,
+      speed: 78,
+      invulnTimer: 0
+    };
+
+    let pearl = { x: CENTER, y: CENTER - 100, pulse: 0 };
+    let jellies = [];
+    let bubbles = [];
+
+    /* =========================================================================
+       4. CARREGAMENTO DO MODELO DE VOZ (TENSORFLOW.JS)
+       ========================================================================= */
+    async function initVoiceModel() {
+      hideError();
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showError("Seu navegador não suporta acesso ao microfone.");
+        setMicState("error", "Sem suporte a áudio");
+        return false;
+      }
+
+      setMicState("loading", "Carregando sonar de voz...");
+
+      try {
+        // Pede permissão do microfone antecipadamente
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach(t => t.stop());
+
+        // Carrega o modelo pré-treinado directional4w direto da nuvem
+        recognizer = speechCommands.create("BROWSER_FFT", "directional4w");
+        await recognizer.ensureModelLoaded();
+
+        const labels = recognizer.wordLabels();
+
+        recognizer.listen(result => {
+          const scores = result.scores;
+          let maxScore = 0;
+          let detected = "";
+
+          for (let i = 0; i < labels.length; i++) {
+            if (scores[i] > maxScore) {
+              maxScore = scores[i];
+              detected = labels[i];
+            }
+          }
+
+          if (
+            detected === "_background_noise_" ||
+            detected === "_unknown_" ||
+            maxScore < VOICE_CONFIG.probabilityThreshold
+          ) {
+            return;
+          }
+
+          const now = Date.now();
+          if (now - lastCmdTime < VOICE_CONFIG.cooldownMs) return;
+          lastCmdTime = now;
+
+          updateVoiceHUD(detected, maxScore);
+          steerSubmarine(detected);
+        }, {
+          includeSpectrogram: false,
+          probabilityThreshold: VOICE_CONFIG.probabilityThreshold,
+          invokeCallbackOnNoiseAndUnknown: false,
+          overlapFactor: VOICE_CONFIG.overlapFactor
+        });
+
+        isListening = true;
+        setMicState("active", "Sonar ativo (Ouvindo)");
+        return true;
+
+      } catch (err) {
+        console.error(err);
+        setMicState("error", "Erro no microfone");
+        if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+          showError("Permissão de microfone negada. Libere o acesso no cadeado do navegador e tente novamente.");
+        } else if (err.name === "NotFoundError") {
+          showError("Nenhum microfone foi detectado neste dispositivo.");
+        } else {
+          showError("Não foi possível baixar o modelo de voz. Verifique sua conexão com a internet.");
+        }
+        return false;
+      }
+    }
+
+    /* =========================================================================
+       5. CONTROLE DE DIREÇÃO DO SUBMARINO POR VOZ
+       ========================================================================= */
+    function steerSubmarine(command) {
+      if (!isRunning) return;
+
+      highlightCompass(command);
+
+      if (command === "up") {
+        sub.targetVx = 0;
+        sub.targetVy = -sub.speed;
+      } else if (command === "down") {
+        sub.targetVx = 0;
+        sub.targetVy = sub.speed;
+      } else if (command === "left") {
+        sub.targetVx = -sub.speed;
+        sub.targetVy = 0;
+      } else if (command === "right") {
+        sub.targetVx = sub.speed;
+        sub.targetVy = 0;
+      }
+
+      // Solta bolhas ao mudar o curso
+      for (let i = 0; i < 6; i++) {
+        bubbles.push({
+          x: sub.x + (Math.random() - 0.5) * 14,
+          y: sub.y + (Math.random() - 0.5) * 14,
+          r: Math.random() * 3 + 1.5,
+          vy: -(Math.random() * 25 + 15),
+          life: 1.0
+        });
+      }
+    }
+
+    /* =========================================================================
+       6. MECÂNICA E LOOP DO JOGO
+       ========================================================================= */
+    function spawnPearl() {
+      // Gera uma pérola dentro da área circular, longe do submarino
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const ang = Math.random() * Math.PI * 2;
+        const rad = Math.sqrt(Math.random()) * (PLAY_RADIUS - 28);
+        const px = CENTER + Math.cos(ang) * rad;
+        const py = CENTER + Math.sin(ang) * rad;
+        if (Math.hypot(px - sub.x, py - sub.y) > 95) {
+          pearl = { x: px, y: py, pulse: 0 };
+          return;
+        }
+      }
+    }
+
+    function createJellyfish() {
+      // Nasce na borda do sonar e atravessa lentamente o campo de visão
+      const entryAngle = Math.random() * Math.PI * 2;
+      const startX = CENTER + Math.cos(entryAngle) * (PLAY_RADIUS + 20);
+      const startY = CENTER + Math.sin(entryAngle) * (PLAY_RADIUS + 20);
+
+      // Mira levemente próximo ao centro para cruzar a escotilha
+      const targetAngle = entryAngle + Math.PI + (Math.random() - 0.5) * 0.9;
+      const spd = 28 + Math.random() * 22 + Math.min(25, score * 1.8);
+
+      return {
+        x: startX,
+        y: startY,
+        vx: Math.cos(targetAngle) * spd,
+        vy: Math.sin(targetAngle) * spd,
+        radius: 15,
+        phase: Math.random() * Math.PI * 2
+      };
+    }
+
+    function resetGame() {
+      score = 0;
+      depth = 100;
+      hull = 3;
+
+      sub.x = CENTER;
+      sub.y = CENTER;
+      sub.vx = 0;
+      sub.vy = 0;
+      sub.targetVx = 0;
+      sub.targetVy = 0;
+      sub.angle = 0;
+      sub.invulnTimer = 0;
+
+      bubbles = [];
+      jellies = [createJellyfish(), createJellyfish(), createJellyfish()];
+      spawnPearl();
+      updateHUD();
+    }
+
+    function startGame() {
+      startOverlay.classList.add("hidden");
+      gameOverOverlay.classList.add("hidden");
+      resetGame();
+      isRunning = true;
+      lastTime = performance.now();
+      cancelAnimationFrame(animId);
+      animId = requestAnimationFrame(loop);
+    }
+
+    function loop(timestamp) {
+      const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+      lastTime = timestamp;
+
+      update(dt);
+      render();
+
+      if (isRunning) {
+        animId = requestAnimationFrame(loop);
+      }
+    }
+
+    function update(dt) {
+      radarAngle = (radarAngle + dt * 1.1) % (Math.PI * 2);
+
+      if (sub.invulnTimer > 0) sub.invulnTimer -= dt;
+
+      // Aceleração suave na água
+      sub.vx += (sub.targetVx - sub.vx) * Math.min(1, dt * 5);
+      sub.vy += (sub.targetVy - sub.vy) * Math.min(1, dt * 5);
+      sub.x += sub.vx * dt;
+      sub.y += sub.vy * dt;
+
+      if (Math.hypot(sub.vx, sub.vy) > 4) {
+        sub.angle = Math.atan2(sub.vy, sub.vx);
+      }
+
+      // Mantém o submarino dentro da escotilha circular
+      const dx = sub.x - CENTER;
+      const dy = sub.y - CENTER;
+      const dist = Math.hypot(dx, dy);
+      if (dist > PLAY_RADIUS - 14) {
+        const ratio = (PLAY_RADIUS - 14) / dist;
+        sub.x = CENTER + dx * ratio;
+        sub.y = CENTER + dy * ratio;
+      }
+
+      // Coleta de pérola
+      pearl.pulse += dt * 4;
+      if (Math.hypot(sub.x - pearl.x, sub.y - pearl.y) < 28) {
+        score++;
+        depth += 35;
+        updateHUD();
+        spawnPearl();
+
+        // Adiciona mais uma água-viva a cada 4 pérolas (máx 6)
+        if (score % 4 === 0 && jellies.length < 6) {
+          jellies.push(createJellyfish());
+        }
+      }
+
+      // Atualiza águas-vivas elétricas
+      for (let i = 0; i < jellies.length; i++) {
+        const j = jellies[i];
+        j.x += j.vx * dt;
+        j.y += j.vy * dt;
+        j.phase += dt * 5;
+
+        // Se saiu muito da escotilha, substitui por uma nova
+        if (Math.hypot(j.x - CENTER, j.y - CENTER) > PLAY_RADIUS + 45) {
+          jellies[i] = createJellyfish();
+          continue;
+        }
+
+        // Colisão com o submarino
+        if (sub.invulnTimer <= 0 && Math.hypot(j.x - sub.x, j.y - sub.y) < j.radius + 15) {
+          hull--;
+          sub.invulnTimer = 1.6;
+          updateHUD();
+
+          if (hull <= 0) {
+            triggerGameOver();
+            return;
+          }
+        }
+      }
+
+      // Bolhas
+      for (let i = bubbles.length - 1; i >= 0; i--) {
+        const b = bubbles[i];
+        b.y += b.vy * dt;
+        b.life -= dt * 0.9;
+        if (b.life <= 0) bubbles.splice(i, 1);
+      }
+    }
+
+    function triggerGameOver() {
+      isRunning = false;
+      cancelAnimationFrame(animId);
+      finalStatsText.textContent = `Você coletou ${score} pérola${score === 1 ? "" : "s"} e atingiu ${depth}m de profundidade.`;
+      gameOverOverlay.classList.remove("hidden");
+    }
+
+    /* =========================================================================
+       7. RENDERIZAÇÃO DO RADAR SUBMARINO
+       ========================================================================= */
+    function render() {
+      ctx.fillStyle = "#010c14";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Anéis concêntricos do sonar
+      ctx.strokeStyle = "rgba(0, 245, 212, 0.14)";
+      ctx.lineWidth = 1;
+      [70, 135, 200].forEach(r => {
+        ctx.beginPath();
+        ctx.arc(CENTER, CENTER, r, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+
+      // Eixos do sonar
+      ctx.beginPath();
+      ctx.moveTo(CENTER, 16);
+      ctx.lineTo(CENTER, canvas.height - 16);
+      ctx.moveTo(16, CENTER);
+      ctx.lineTo(canvas.width - 16, CENTER);
+      ctx.stroke();
+
+      // Feixe giratório do sonar
+      ctx.save();
+      ctx.translate(CENTER, CENTER);
+      ctx.rotate(radarAngle);
+      const grad = ctx.createRadialGradient(0, 0, 10, 0, 0, PLAY_RADIUS);
+      grad.addColorStop(0, "rgba(0, 245, 212, 0.22)");
+      grad.addColorStop(1, "rgba(0, 245, 212, 0.0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, PLAY_RADIUS, -0.35, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Bolhas
+      bubbles.forEach(b => {
+        ctx.strokeStyle = `rgba(0, 245, 212, ${b.life * 0.6})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+
+      // Pérola bioluminescente
+      const pRadius = 10 + Math.sin(pearl.pulse) * 2.5;
+      ctx.save();
+      ctx.shadowColor = "#ffb703";
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = "#ffb703";
+      ctx.beginPath();
+      ctx.arc(pearl.x, pearl.y, pRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#fff3b0";
+      ctx.beginPath();
+      ctx.arc(pearl.x - 3, pearl.y - 3, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Águas-vivas elétricas
+      jellies.forEach(j => {
+        ctx.save();
+        ctx.translate(j.x, j.y);
+        ctx.shadowColor = "#ff4d6d";
+        ctx.shadowBlur = 14;
+
+        // Tentáculos ondulando
+        ctx.strokeStyle = "rgba(255, 77, 109, 0.85)";
+        ctx.lineWidth = 2;
+        for (let t = -1; t <= 1; t++) {
+          ctx.beginPath();
+          ctx.moveTo(t * 6, 4);
+          ctx.quadraticCurveTo(
+            t * 8 + Math.sin(j.phase + t) * 5,
+            14,
+            t * 5,
+            22
+          );
+          ctx.stroke();
+        }
+
+        // Domo da água-viva
+        ctx.fillStyle = "#ff4d6d";
+        ctx.beginPath();
+        ctx.arc(0, 2, j.radius, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      });
+
+      // Submarino (pisca brevemente se acabou de tomar dano)
+      if (sub.invulnTimer <= 0 || Math.floor(sub.invulnTimer * 12) % 2 === 0) {
+        ctx.save();
+        ctx.translate(sub.x, sub.y);
+        ctx.rotate(sub.angle);
+
+        ctx.shadowColor = "#00f5d4";
+        ctx.shadowBlur = 14;
+
+        // Corpo do submarino
+        ctx.fillStyle = "#00f5d4";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 19, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Hélice traseira
+        ctx.fillStyle = "#028090";
+        ctx.fillRect(-23, -5, 5, 10);
+
+        // Visor frontal
+        ctx.fillStyle = "#e0fbfc";
+        ctx.beginPath();
+        ctx.arc(8, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+    }
+
+    /* =========================================================================
+       8. AUXILIARES DE INTERFACE
+       ========================================================================= */
+    function updateHUD() {
+      scoreEl.textContent = score;
+      depthEl.textContent = `${depth}m`;
+      hullBars.forEach((seg, idx) => {
+        seg.classList.toggle("lost", idx >= hull);
+      });
+    }
+
+    function updateVoiceHUD(label, prob) {
+      const pct = Math.round(prob * 100);
+      lastCmdEl.textContent = label;
+      confFill.style.width = `${pct}%`;
+      confPct.textContent = `${pct}%`;
+    }
+
+    function highlightCompass(dir) {
+      Object.values(compassTags).forEach(el => el.classList.remove("active"));
+      if (compassTags[dir]) {
+        compassTags[dir].classList.add("active");
+        setTimeout(() => compassTags[dir].classList.remove("active"), 400);
+      }
+    }
+
+    function setMicState(state, text) {
+      micDot.className = "pulse-dot " + state;
+      micStatusText.textContent = text;
+    }
+
+    function showError(msg) {
+      errorToast.textContent = msg;
+      errorToast.classList.add("visible");
+    }
+
+    function hideError() {
+      errorToast.textContent = "";
+      errorToast.classList.remove("visible");
+    }
+
+    startMicBtn.addEventListener("click", async () => {
+      startMicBtn.disabled = true;
+      startMicBtn.textContent = "⏳ Calibrando Sonar...";
+
+      const ok = isListening ? true : await initVoiceModel();
+
+      startMicBtn.disabled = false;
+      startMicBtn.textContent = "🎙️ Iniciar e Ativar Microfone";
+
+      if (ok) startGame();
+    });
+
+    restartBtn.addEventListener("click", startGame);
+
+    // Renderização inicial do radar em repouso
+    resetGame();
+    render();
+  </script>
+</body>
+</html>
